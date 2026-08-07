@@ -1,3 +1,6 @@
-./jcpp
+test*
+*.i
 *.o
+jasm
+a.out
 .vscode/

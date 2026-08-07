@@ -1,7 +1,4 @@
-/*
- * jcpp — A C preprocessor
- * ISO C17 / GNU extensions / glibc compatible
- */
+
 
 #include "cpp.h"
 
@@ -601,6 +598,7 @@ static Token *lex_next(Lexer *l) {
                 (peek2 == '"' || peek2 == '\'')) {
                 /* string/char with encoding prefix */
                 sb_push(&sb, (char)reader_get(r));
+                c = reader_peek(r); /* update c to the quote character */
                 goto do_string_or_char;
             }
             if (c == 'u' && peek2 == '8') {
@@ -612,6 +610,7 @@ static Token *lex_next(Lexer *l) {
                 if (p3 == '"') {
                     sb_push(&sb, (char)reader_get(r));
                     sb_push(&sb, (char)reader_get(r));
+                    c = reader_peek(r); /* update c to '"' */
                     goto do_string_or_char;
                 }
             }
@@ -896,12 +895,35 @@ static long long parse_primary(ExprParser *ep) {
         return v;
     }
 
-    /* char constant — simplified */
+    /* char constant — handles encoding prefixes (L, u, U) and escapes */
     if (t->kind == TOK_CHAR) {
         ep_advance(ep);
         const char *s = tok_text(t);
-        if (s[0] == '\'' && s[1] != '\0')
-            return (unsigned char)s[1];
+        /* skip encoding prefix */
+        while (*s && *s != '\'') s++;
+        if (*s != '\'') return 0;
+        s++; /* skip opening ' */
+        if (*s == '\\') {
+            s++;
+            switch (*s) {
+                case '0': case '1': case '2': case '3':
+                case '4': case '5': case '6': case '7':
+                    return (long long)strtol(s, NULL, 8);
+                case 'x': return (long long)strtol(s + 1, NULL, 16);
+                case 'n':  return '\n';
+                case 't':  return '\t';
+                case 'r':  return '\r';
+                case 'a':  return '\a';
+                case 'b':  return '\b';
+                case 'f':  return '\f';
+                case 'v':  return '\v';
+                case '\\': return '\\';
+                case '\'': return '\'';
+                case '"':  return '"';
+                default:   return (unsigned char)*s;
+            }
+        }
+        if (*s != '\'') return (unsigned char)*s;
         return 0;
     }
 
@@ -1324,6 +1346,14 @@ static TokList substitute(CPP *cpp, const Macro *m, TokList *raw_args,
             while (rhs_tok && rhs_tok->kind == TOK_SPACE)
                 rhs_tok = rhs_tok->next;
             if (!rhs_tok) continue;
+
+            /* strip trailing spaces from out before taking LHS */
+            while (out.tail && out.tail->kind == TOK_SPACE) {
+                if (out.head == out.tail) { out.head = out.tail = NULL; break; }
+                Token *p = out.head;
+                while (p->next != out.tail) p = p->next;
+                p->next = NULL; out.tail = p;
+            }
 
             /* get LHS (last token in out, or placemarker) */
             Token *lhs_tok;
@@ -1807,7 +1837,7 @@ static void do_pragma(CPP *cpp, TokList rest, SrcLoc loc) {
     }
 
     /* pass through unknown pragmas */
-    fprintf(cpp->out, "#pragma");
+    fprintf(cpp->out, "#pragma ");
     for (Token *t = rest.head; t && t->kind != TOK_NEWLINE &&
          t->kind != TOK_EOF; t = t->next)
         fputs(tok_text(t), cpp->out);
